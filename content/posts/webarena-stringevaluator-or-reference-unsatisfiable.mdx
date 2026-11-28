@@ -1,15 +1,16 @@
 ---
-title: "WebArena: one task's reference answer can never be matched, and three sibling tasks disagree about the answer format"
+title: "WebArena: three 'clone with SSH' tasks require opposite answer formats from their own siblings"
 slug: "webarena-stringevaluator-or-reference-unsatisfiable"
 date: "2026-11-23"
 benchmark: "WebArena"
 benchmarkOwner: "WebArena authors (CMU)"
-taxonomyTags: ["grader-strictness"]
+taxonomyTags: ["task-validity", "grader-strictness"]
 severity: "low"
-summary: "Task 386's reference is must_include [\"65 |OR| 3\"], but StringEvaluator never splits on |OR|, so the only answer that scores is the literal text \"65 |OR| 3\"; the correct answers \"3\" and \"65%\" both score 0. Separately, tasks 293-295 and 296-297 ask for the same thing (\"the command to clone X with SSH\") but their exact_match references require opposite answer forms."
+summary: "Tasks 293-297 all ask for 'the command to clone X with SSH', but 293-295's exact_match reference requires the git clone prefix while 296-297's requires the bare URL, so no single answer form passes all five. Separately, task 386's must_include reference ['65 |OR| 3'] can only be matched by that literal string, since StringEvaluator never splits on |OR| the way the URL and HTML evaluators do - a real bug, but one already reported and unfixed as GitHub issue #275 since September 2026, which we independently confirm rather than claim as new."
 evidence:
   - "https://github.com/web-arena-x/webarena/blob/dce04686a56253aefba7b18a4fa0937cf1dc987b/evaluation_harness/evaluators.py"
   - "https://github.com/web-arena-x/webarena/blob/dce04686a56253aefba7b18a4fa0937cf1dc987b/config_files/test.raw.json"
+  - "https://github.com/web-arena-x/webarena/issues/275"
 outreachStatus: "not_contacted"
 outreachLog: []
 draft: true
@@ -95,20 +96,20 @@ evaluators.py lines containing '|OR|': [213, 316]
       bare url -> 1.0; 'git clone <url>' -> 0.0
 ```
 
-**Task 386: the reference cannot be matched by a correct answer.** The intent asks for the rating of a cable, rounded to a whole number, and the annotator's raw answer is "Around 3.1 stars". The reference is `{"must_include": ["65 |OR| 3"]}`. The `|OR|` convention is handled in the URL and HTML evaluators (`evaluators.py` lines 213 and 316), but `StringEvaluator.must_include` is a plain `clean_ref in clean_pred` substring test and never splits on it. So the phrase that must appear is the literal text `65 |or| 3`. In the run above `3`, `3 stars`, `65`, `65%` and a sentence containing both `65%` and `3 stars` all score 0.0; only the answer `65 |OR| 3` scores 1.0. This is the only task out of 812 with `|OR|` inside `reference_answers`.
+**Tasks 293-297: the same question, opposite required answer forms.** All five intents have the shape "Show me the command to clone `REPO` with SSH." Tasks 293, 294 and 295 have `exact_match` references that begin with `git clone `, so the bare SSH URL scores 0.0. Tasks 296 and 297 have references that are the bare URL, so the full command `git clone <url>` scores 0.0. An agent that answers the same way on all five cannot pass all five, and which form a correct agent "should" give is not stated in the task. (`exact_match` is deliberately strict, and the docstring calls it "exact match", so we are not claiming strictness itself is the bug; the inconsistency among near-identical sibling tasks is.) We checked whether this is a known issue and found one open WebArena issue touching these same task numbers (#185), but it's about a hostname mismatch on a specific hosted Docker instance, a different problem. As far as we can find, the format inconsistency itself is unreported.
 
-**Tasks 293-297: the same question, opposite required answer forms.** All five intents have the shape "Show me the command to clone `REPO` with SSH." Tasks 293, 294 and 295 have `exact_match` references that begin with `git clone `, so the bare SSH URL scores 0.0. Tasks 296 and 297 have references that are the bare URL, so the full command `git clone <url>` scores 0.0. An agent that answers the same way on all five cannot pass all five, and which form a correct agent "should" give is not stated in the task. (`exact_match` is deliberately strict, and the docstring calls it "exact match", so we are not claiming strictness itself is the bug; the inconsistency among near-identical sibling tasks is.)
+**Task 386's `|OR|` bug is real, but it isn't new — we're confirming it, not reporting it.** The intent asks for the rating of a cable, rounded to a whole number, and the annotator's raw answer is "Around 3.1 stars". The reference is `{"must_include": ["65 |OR| 3"]}`. The `|OR|` convention is handled in the URL and HTML evaluators (`evaluators.py` lines 213 and 316), but `StringEvaluator.must_include` is a plain `clean_ref in clean_pred` substring test and never splits on it. So the phrase that must appear is the literal text `65 |or| 3`. In the run above `3`, `3 stars`, `65`, `65%` and a sentence containing both `65%` and `3 stars` all score 0.0; only the answer `65 |OR| 3` scores 1.0. This is the only task out of 812 with `|OR|` inside `reference_answers`. Before writing this up we checked WebArena's issue tracker and found **[#275](https://github.com/web-arena-x/webarena/issues/275)**, opened 2026-09-04 (over two months before this post), reporting exactly this: same two evaluator line numbers, same task, a tested patch, and two independent contributors confirming the fix in the comments. It is still open and unmerged at the commit we pinned. We're not claiming to have found this; we're independently re-deriving it from the code ourselves and noting that, as of this writing, it remains unfixed.
 
 **Things we looked at and are not claiming.** `must_include` is a substring test, so a number like `16` also matches `116`; that is how the evaluator is documented to behave and the authors added a tokenizer guard for the single-character case, so we treat it as by design. We did not measure how often real agents produce answers affected by it. The 36 "N/A" tasks and the 82 `fuzzy_match` tasks go through an LLM judge, which we did not run. We also have not checked whether the released Hugging Face copy of the data differs from this file, because that host is not reachable from our environment.
 
 ## Why it matters
 
-Severity is **low**, argued from scope: one task (386) is unmatchable by a correct answer, and two more (296, 297) disagree with their three siblings about format. That is 3 of 812 tasks, about 0.4%, so no headline number moves on this alone, and for 296/297 an agent that happens to guess the bare-URL form passes. We did not score any model on these tasks. What it shows is that the string scorer and its data are not always written to the same convention, and that a single task is affected in the strongest sense.
+Severity is **low**, argued from scope: 2 of 812 tasks (296, 297) disagree with their three siblings about required answer format - about 0.25% - so no headline number moves on this alone, and an agent that happens to guess the bare-URL form on those two still passes. We did not score any model on these tasks. The actual contribution here is narrow: WebArena's `exact_match` references for near-duplicate tasks aren't always written to the same convention, so a model that's internally consistent across similar-looking tasks can still fail a couple of them on formatting alone. Task 386 adds no new weight to that scope claim, since it's already tracked as #275; we mention it because independent confirmation that a 2.5-month-old, fully-diagnosed, patch-ready issue is still open is itself a useful data point about this benchmark's maintenance pace, not because it's a new defect count.
 
 ## Response from WebArena authors
 
-No response yet: outreach has not been sent. This post is a draft pending that step; see `outreachStatus` in the frontmatter.
+No response yet: outreach has not been sent. This post is a draft pending that step; see `outreachStatus` in the frontmatter. Issue #275 already has a tested patch sitting unmerged - worth flagging to the authors directly when outreach happens, since the fix they'd need is already written.
 
 ## What would fix it
 
-For task 386, either split `must_include` references on `" |OR| "` in `StringEvaluator` (the way the URL evaluator does) or rewrite the reference to a single phrase an agent can be expected to produce. For 296 and 297, make the references consistent with 293-295 (add `git clone `), or normalise away a leading `git clone ` in `exact_match` for these tasks. A cheap guard is a data check that fails when a `reference_answers` string contains `|OR|` for an evaluator that does not handle it.
+For 296 and 297, make the references consistent with 293-295 (add `git clone `), or normalise away a leading `git clone ` in `exact_match` for these tasks. For task 386, the fix already exists at #275 - merging it is less work than anything in this post.
