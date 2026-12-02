@@ -1,0 +1,64 @@
+---
+title: "BigCodeBench: the recommended Docker evaluation image has no network isolation"
+slug: "bigcodebench-docker-eval-no-network-isolation"
+date: "2026-12-02"
+benchmark: "BigCodeBench"
+benchmarkOwner: "BigCode Project"
+taxonomyTags: ["environment-isolation"]
+severity: "medium"
+summary: "BigCodeBench runs model-generated code locally to grade it, and its own documentation calls the Python-level guard 'NOT a security sandbox', recommending Docker instead. We checked the actual, documented Docker setup: the pre-built bigcodebench-evaluate image and every run command in the project's own docs. None restrict network egress. Untrusted code under test can make outbound network calls during grading even when a user follows the project's own best-practice setup exactly as written."
+evidence:
+  - "https://github.com/bigcode-project/bigcodebench/blob/09dd993f46c3fbf3a799465bb96d524edcb0b199/bigcodebench/eval/__init__.py"
+  - "https://github.com/bigcode-project/bigcodebench/blob/09dd993f46c3fbf3a799465bb96d524edcb0b199/bigcodebench/eval/utils.py"
+  - "https://github.com/bigcode-project/bigcodebench/blob/09dd993f46c3fbf3a799465bb96d524edcb0b199/Docker/Evaluate.Dockerfile"
+  - "https://github.com/bigcode-project/bigcodebench/blob/09dd993f46c3fbf3a799465bb96d524edcb0b199/ADVANCED_USAGE.md"
+  - "https://github.com/bigcode-project/bigcodebench/blob/09dd993f46c3fbf3a799465bb96d524edcb0b199/README.md"
+outreachStatus: "not_contacted"
+outreachLog: []
+draft: true
+---
+
+## What's being claimed
+
+[BigCodeBench](https://github.com/bigcode-project/bigcodebench) scores a model's generated code by actually running it: the model's completion plus the task's hidden unit tests get executed, and the test outcome is the grade. Running untrusted, model-generated code to grade it is the central risk this class of benchmark has to manage. BigCodeBench's own code acknowledges this directly — one of its three evaluation backends, `local`, carries an explicit warning in its own source that it is "NOT a security sandbox," and the project's documentation tells users to run it inside Docker instead. This audit checks whether that recommended setup actually closes the gap the warning admits exists.
+
+## What we found
+
+`bigcodebench/eval/__init__.py`'s `unsafe_execute()` runs the model's code and the task's test together in-process via `exec()`, inside a `reliability_guard()` whose own docstring says plainly: *"This function is NOT a security sandbox. Untrusted code, including, model-generated code, should not be blindly executed outside of one."* (comma after "including" in the original) The function sets resource limits (memory, disabling `exit`/`quit`) and a companion `safe_environment()` context manager intercepts process-killing calls (`os.kill`, `subprocess` calls containing `kill`/`ps`) — but neither restricts the network, and the executed code's module namespace is built with a direct reference to the real environment:
+
+```python
+new_module.__dict__.update({
+    '__builtins__': builtins,
+    ...
+    'os': os,
+    'environ': os.environ,
+})
+```
+
+That's the disclaimed risk the project is explicit about. `ADVANCED_USAGE.md` tells users what to do about it:
+
+> You are strongly recommended to use a sandbox such as [docker](https://docs.docker.com/get-docker/):
+>
+> `docker run -v $(pwd):/app bigcodebench/bigcodebench-evaluate:latest --execution local --split [complete|instruct] --subset [full|hard] --samples samples-sanitized-calibrated.jsonl`
+
+We checked that recommendation itself, not just the Python-level warning it's standing in for. `Docker/Evaluate.Dockerfile` (the source for the pre-built `bigcodebench/bigcodebench-evaluate` image this command runs) does three things for isolation: clones the benchmark code, creates a non-root user (`bigcodebenchuser`), and `chmod -R 777 /app`. It contains no `iptables`, no proxy configuration, no egress allowlist, nothing that touches networking at all. The documented `docker run` command itself passes no `--network none` or any other restriction. Docker containers get full outbound network access by default unless a flag says otherwise, and nothing in this project's shipped image, Dockerfile, or documented command says otherwise.
+
+We ran the actual `bigcodebench/bigcodebench-evaluate` image's entrypoint path by reading it directly rather than executing the untrusted benchmark code ourselves: `ENTRYPOINT ["python3", "-m", "bigcodebench.evaluate"]`, which for `--execution local` reaches the same `unsafe_execute()` shown above. So following the project's own strongly-recommended, pre-built, documented setup to the letter, model-generated code under test still runs with unrestricted outbound network access. The only access actually scoped down by Docker here is the filesystem — the container only sees what's mounted (`-v $(pwd):/app`, i.e. the current working directory, not the rest of the host) — but network egress is wide open regardless of whether Docker is used at all.
+
+Separately, and compounding this: `README.md` asks anyone contributing a model's results to the leaderboard to **email the raw execution-results artifact** to the maintainer: *"Please email both the generated code samples and the execution results to [maintainer's email] if you would like to contribute your model to the leaderboard,"* naming the exact file (`..._eval_results.json`) this grading step produces. That file is populated from whatever the test run captured. Nothing about the recommended setup stops code executing inside that same run from making its own network connections in parallel with being graded — the isolation gap and the "please email us this file" step both reach the same sandbox-adjacent `local`/Docker execution path.
+
+We checked BigCodeBench's issue tracker (91 issues, all states, multiple keyword angles: sandbox, network, isolation, security, docker, secret, leak, exfiltrate, egress) for prior reports of this specific gap. Zero hits for secret/leak/exfiltrate/egress/isolation. The closest result is **[#41](https://github.com/bigcode-project/bigcodebench/issues/41)**, "[docs] Clarify risks of running evals locally" — open, zero comments, asking exactly what the risks of local execution are and how Docker mitigates them. Nobody has answered it, and it doesn't name network access specifically, so it doesn't pre-empt this post's claim, but it's the clearest sign the question has been sitting open and unaddressed. Two other hits (#67 "E2B Remote Sandbox Support," #34 "Evaluation by docker does not work") are a feature request and a usability bug, not reports of missing network isolation.
+
+## Why it matters
+
+Severity is "medium," not "high": this isn't a claimed guarantee failing — the project's own code explicitly disclaims being a sandbox, so nobody following `local` execution bare should expect isolation. What pushes this past "working as disclaimed" is that the project's own *mitigation* — the specific, documented, pre-built Docker setup it points users toward instead — doesn't close the one channel (network) that matters most for a code-execution benchmark: exfiltration doesn't need filesystem access if the untrusted code can just make an HTTP request. A user who does exactly what the docs say to do is not protected against a test or a model's generated code quietly phoning out during grading.
+
+We did not demonstrate an actual attack chain (no crafted malicious task, no demonstrated exfiltration of real secrets) — this is a verified gap in the documented isolation boundary, not a proof that it's been exploited. We also are not claiming the Python-level `os.environ`/filesystem exposure is news; the project's own docstring already says as much. The contribution here is narrower and, we think, more useful: the specific, actually-shipped mitigation the project recommends in place of that warning doesn't cover network egress, and that gap is undisclosed.
+
+## Response from BigCode Project
+
+No response as of 2026-12-02; outreach has not yet been attempted.
+
+## What would fix it
+
+Add `--network none` to the documented `docker run` command and to the pre-built image's expected invocation, for any task that doesn't legitimately need network access (which appears to be the common case for this benchmark's task set). Where a task's canonical solution does need network access (rare, but worth checking for), scope egress to an explicit allowlist rather than leaving it fully open by default. This is a few lines of documentation and no code change — the Docker image itself needs no rebuild, only the run command.
