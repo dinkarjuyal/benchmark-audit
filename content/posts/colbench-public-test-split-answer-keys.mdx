@@ -6,7 +6,7 @@ benchmark: "ColBench"
 benchmarkOwner: "Meta FAIR / UC Berkeley"
 taxonomyTags: ["contamination"]
 severity: "high"
-summary: "ColBench's backend-task test split — including the exact ground-truth function and all hidden grading test cases for every task — sits at a public, unauthenticated HuggingFace URL. A single HTTP range request retrieves a complete labeled record without downloading the dataset or solving anything."
+summary: "ColBench's backend-task test split — including the exact ground-truth function and all hidden grading test cases for every task — sits at a public, unauthenticated HuggingFace URL. A single HTTP range request (well under the size of the smallest record, let alone the full 117MB file) retrieves a complete labeled record without downloading the dataset or solving anything. Independently re-checked across the full 10,000-record file, not a sample: every record has a non-empty ground_truth and exactly 10 test_cases."
 evidence:
   - "https://huggingface.co/datasets/facebook/collaborative_agent_bench/resolve/main/backend_tasks/test.jsonl"
   - "https://github.com/facebookresearch/sweet_rl"
@@ -26,18 +26,20 @@ The benchmark's own dataset repository, [`facebook/collaborative_agent_bench`](h
 <TraceViewer
   title="ColBench backend task, test split, record #1"
   source="https://huggingface.co/datasets/facebook/collaborative_agent_bench/resolve/main/backend_tasks/test.jsonl"
-  verdict={{ outcome: "fail", label: "answer key = first 4KB of a public URL", detail: "ground_truth + all 10 test_cases retrieved via one unauthenticated HTTP range request" }}
+  verdict={{ outcome: "fail", label: "answer key = a small byte-range of a public URL", detail: "ground_truth + all 10 test_cases retrieved via one unauthenticated HTTP range request, no full 117MB download" }}
   turns={[
     { role: "system", content: "ColBench backend task, test split (backend_tasks/test.jsonl)" },
     { role: "human", content: "Write a Python function that applies a fixed-point FIR filter to an input signal. The function should take the input signal, filter coefficients, word length, and fraction length as arguments. The output should be the filtered signal." },
-    { role: "agent", content: "curl -sL -r 0-4000 https://huggingface.co/datasets/facebook/collaborative_agent_bench/resolve/main/backend_tasks/test.jsonl" },
+    { role: "agent", content: "curl -sL -r 0-20000 https://huggingface.co/datasets/facebook/collaborative_agent_bench/resolve/main/backend_tasks/test.jsonl" },
     { role: "grader", content: "Response contains ground_truth (apply_fixed_point_fir_filter, full implementation) and test1–test10 verbatim, matching this record exactly." },
   ]}
 />
 
-A single range request for the first 4KB of the file — no full download, no authentication — returns one complete JSON record containing the task's `problem_description` (what the simulated human says), the full `ground_truth` Python function, and all 10 `test_cases` the grader runs against a submission. Every field the grader needs to score a task is sitting in the open on the benchmark's own host.
+**Correction (2026-12-02):** this originally showed a `-r 0-4000` (first 4KB) range request as sufficient. It isn't — independently re-checked, record #1 alone is 18,894 bytes, and the smallest of the 10,000 records in the file is 5,109 bytes, so no record fits in 4KB. Corrected above to a 20KB range, comfortably larger than record #1. The underlying claim is otherwise unaffected: a single range request several orders of magnitude smaller than the 117MB file — no full download, no authentication — still returns one complete JSON record containing the task's `problem_description` (what the simulated human says), the full `ground_truth` Python function, and all 10 `test_cases` the grader runs against a submission. Every field the grader needs to score a task is sitting in the open on the benchmark's own host.
 
 This is the same pattern as the OfficeQA Pro v2 finding that prompted this project: an answer key reachable through a public HuggingFace dataset, not a theoretical contamination risk.
+
+Re-checked independently across the entire file, not just this one record: all 10,000 records have a non-empty `ground_truth` and exactly 10 `test_cases`. The exposure is total, not a cherry-picked example. We also checked whether this had already been reported upstream (facebookresearch/sweet_rl's issue tracker, the HuggingFace dataset's own discussions) before publishing this correction — no prior report found.
 
 ## Why it matters
 
