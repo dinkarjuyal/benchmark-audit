@@ -96,6 +96,15 @@ primarily in the daily routine's own prompt, not this file)
   environment-isolation, statistical-validity, task-validity,
   harness-bugs, format-gating) never get picked, that's worth a nudge in
   the Picker's prompt, not a quota.
+  - *Current nudge (added 2026-11-29)*: before settling on a target, the
+    Picker should spend one pass asking which of `environment-isolation`
+    and `format-gating` (zero published posts) could plausibly be tested
+    on a candidate, e.g. a benchmark whose paper claims a sandbox / no
+    network guarantee, or one that forces a rigid output format. If a
+    candidate in those categories is reproducible, prefer it over another
+    `grader-strictness` pick; if none is visible, pick on merit as usual.
+    This is a tiebreaker, not a quota, and never a reason to take a weaker
+    target.
 - **Retry bound**: currently 2 target attempts per day before falling back
   to a "nothing found" issue. Adjust if evidence shows this is too tight
   (good targets abandoned early) or too loose (burning a lot of a run on
@@ -103,6 +112,16 @@ primarily in the daily routine's own prompt, not this file)
 - **QA acceptance bar**: the four bullet checks above. Sharpen or add to
   them if a pattern of weak findings is getting through, or legitimate
   ones are getting killed too easily.
+  - *Added 2026-11-29 (reachability)*: for any defect in a harness,
+    verifier, or grader, QA must confirm the defective code path is
+    actually reachable from a shipped task config or entrypoint (grep the
+    dispatch/registry sites), not just that the code is wrong when called
+    directly. If reachability is unconfirmed, severity is capped at "low"
+    and the post's lead must say so.
+  - *Added 2026-11-29 (scope numbers)*: any "N of M" scope figure in a
+    draft must record, in the post, the exact method that produced it
+    (script or query), and QA should re-derive it once with an
+    independent method; a mismatch is resolved or disclosed before ship.
 - **Severity rubric**: how "low/medium/high" gets argued from scope. Add
   calibration examples here as real cases accumulate.
 
@@ -111,4 +130,21 @@ primarily in the daily routine's own prompt, not this file)
 Meta appends one entry per PR it opens, newest first. Format:
 `YYYY-MM-DD — <what changed> — <evidence that motivated it>`.
 
-(No entries yet — this file is new as of 2026-11-17.)
+2026-11-29 — Picker nudge toward untested categories; two QA bullets
+(reachability, scope-number method) — Evidence: of 10 published posts,
+5 carry `grader-strictness` and 0 carry `environment-isolation` or
+`format-gating`. PR #11 (APEX-Agents golden_file_match) was published as
+severity "medium" and then corrected to "low" in commit 0920677 on
+2026-11-22 after independent review found the verifier is never
+registered in `EVAL_REGISTRY`; the daily QA step did not catch that. In
+the issue #9 log (runs of 2026-11-22 18:55 and 2026-11-23 07:00 UTC), a
+re-derivation of the BFCL post's "16 entries" figure gave 16 or 24
+depending on scan method, and the post doesn't record its method (PR #6).
+No change to the retry bound: no "nothing found" issues exist, so there
+is no evidence either way. Not changed, for human consideration:
+review latency was ~12h (#7), ~1d (#8), ~2d (#10), <1d (#11), ~5d (#12),
+and the daily run was gated off on nearly every run from 2026-11-20 to
+2026-11-28 (issue #9), so review bandwidth, not the pipeline, is the
+bottleneck. The routine's 6-hourly schedule is outside Meta's remit.
+
+(Earlier: this file is new as of 2026-11-17.)
