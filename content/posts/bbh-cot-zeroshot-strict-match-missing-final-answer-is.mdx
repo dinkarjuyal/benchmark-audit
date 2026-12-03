@@ -1,0 +1,94 @@
+---
+title: "BBH zero-shot CoT: the 'strict-match' metric's regex doesn't recognize 'the final answer is'"
+slug: "bbh-cot-zeroshot-strict-match-missing-final-answer-is"
+date: "2026-12-03"
+benchmark: "BIG-Bench Hard (BBH), zero-shot chain-of-thought variant"
+benchmarkOwner: "EleutherAI (lm-evaluation-harness)"
+taxonomyTags: ["grader-strictness"]
+severity: "low"
+summary: "All 27 of lm-evaluation-harness's bbh_cot_zeroshot subtasks share one regex that extracts a model's final answer by looking for one of four fixed phrases: 'The answer is', 'the answer is', 'The answer:', or 'The final answer:'. A model that writes the equally natural, equally correct 'The final answer is X' (no colon) is scored wrong by this regex's own 'strict-match' metric, even though the harness's own flexible-extract filter and the correct answer both agree the model got it right. Independently confirmed via real YAML parsing (not text search) across all 27 task files; the gap is specific to the zero-shot CoT flavor, which gives the model no exemplar to anchor its phrasing on."
+evidence:
+  - "https://github.com/EleutherAI/lm-evaluation-harness/blob/d6de81643928d653435c431bae19945d41d32520/lm_eval/tasks/bbh/cot_zeroshot/_cot_zeroshot_template_yaml"
+  - "https://github.com/EleutherAI/lm-evaluation-harness/blob/d6de81643928d653435c431bae19945d41d32520/lm_eval/tasks/bbh/cot_zeroshot/object_counting.yaml"
+  - "https://github.com/EleutherAI/lm-evaluation-harness/blob/d6de81643928d653435c431bae19945d41d32520/lm_eval/tasks/bbh/cot_zeroshot/_bbh_cot_zeroshot.yaml"
+  - "https://github.com/EleutherAI/lm-evaluation-harness/blob/d6de81643928d653435c431bae19945d41d32520/lm_eval/filters/extraction.py"
+  - "https://github.com/EleutherAI/lm-evaluation-harness/blob/d6de81643928d653435c431bae19945d41d32520/lm_eval/api/metrics.py"
+  - "https://github.com/EleutherAI/lm-evaluation-harness/blob/d6de81643928d653435c431bae19945d41d32520/docs/task_guide.md"
+  - "https://github.com/EleutherAI/lm-evaluation-harness/issues/3404"
+  - "https://huggingface.co/datasets/SaylorTwift/bbh"
+outreachStatus: "not_contacted"
+outreachLog: []
+draft: true
+---
+
+## What's being claimed
+
+[BIG-Bench Hard (BBH)](https://github.com/suzgunmirac/BIG-Bench-Hard) is a 27-task suite of hard reasoning problems (logical deduction, causal judgement, multi-step arithmetic, object counting, and more), introduced by Suzgun et al. as a chain-of-thought stress test. Almost nobody runs the original paper's eval script directly; the de facto standard way to score a model on BBH today is [EleutherAI's `lm-evaluation-harness`](https://github.com/EleutherAI/lm-evaluation-harness), which every one of these 27 tasks ships twice under `lm_eval/tasks/bbh/`: a few-shot chain-of-thought variant (`cot_fewshot`) and a zero-shot chain-of-thought variant (`cot_zeroshot`). This audit is about the zero-shot variant's grading code, not the dataset itself.
+
+Each `cot_zeroshot` task reports two separate accuracy numbers for the same model responses, computed by two different "filters" applied to the same raw completion: `flexible-extract` (grab any number or multiple-choice letter it can find) and `strict-match` (require the model to have stated its answer in one of a small set of fixed phrases). The harness's own documentation uses exactly this pair — `bbh_cot_zeroshot` plus the `strict-match` filter — as its canonical example of what a filter name is for. The promise of `strict-match` is that it measures something real: whether the model actually committed to a clearly-stated final answer, not whether a loose number-scraper got lucky.
+
+## What we found
+
+`strict-match` is implemented as one regex string, copy-pasted identically into each of the 27 per-task YAML files (the shared `_cot_zeroshot_template_yaml` only carries the prompt template and `metric_list`, not this pattern):
+
+```
+((?<=The answer is )(.*)(?=.)|(?<=the answer is )(.*)(?=.)|(?<=The answer: )(.*)(?=.)|(?<=The final answer: )(.*)(?=.))
+```
+
+Four lookbehind alternatives, four exact phrases it will recognize: `The answer is `, `the answer is `, `The answer: `, `The final answer: `. We parsed all 27 real `cot_zeroshot/*.yaml` files with PyYAML (not a text search) to independently confirm every one of them shares this exact string as its `strict-match` filter's `regex_pattern` — one distinct pattern, 27 of 27 files:
+
+```python
+# usage: python3 -I check.py  (run inside a clone of lm-evaluation-harness @ d6de8164)
+import yaml, glob, os
+class Loader(yaml.SafeLoader): pass
+Loader.add_constructor("!function", lambda l, n: "!function:" + l.construct_scalar(n))
+files = [f for f in sorted(glob.glob("lm_eval/tasks/bbh/cot_zeroshot/*.yaml"))
+         if not os.path.basename(f).startswith("_")]
+patterns, missing = set(), []
+for f in files:
+    doc = yaml.load(open(f), Loader=Loader)
+    strict = [x for x in doc["filter_list"] if x["name"] == "strict-match"][0]
+    pat = [s for s in strict["filter"] if isinstance(s, dict) and s.get("function") == "regex"][0]["regex_pattern"]
+    patterns.add(pat)
+    if "final answer is" not in pat.lower():
+        missing.append(os.path.basename(f))
+print(len(files), "task files;", len(patterns), "distinct strict-match regex_pattern(s);",
+      len(missing), "missing a bare 'final answer is' alternative")
+```
+```
+27 task files; 1 distinct strict-match regex_pattern(s); 27 missing a bare 'final answer is' alternative
+```
+
+Notice what isn't in that list: `The final answer is ` (no colon) — even though `The answer is ` (no colon) *is* one of the four alternatives. The pattern recognizes the "is"-form for `answer` but only the colon-form for `final answer`. Nothing in the `cot_zeroshot` prompt (`"Q: {{input}}\nA: Let's think step by step."`, per `_cot_zeroshot_template_yaml`) tells the model which phrasing to use — unlike `cot_fewshot`, which anchors the model with exemplars that all end "So the answer is X" (and, not by coincidence, has no `strict-match` filter defined at all, in any of its 27 task files; neither does the plain `fewshot` variant). `cot_zeroshot` is the one flavor that both needs a free-text answer-announcement convention from the model and contains no instruction about what that convention should be, while still scoring the model with a regex that only recognizes some of the natural ways to write it.
+
+We pulled the real `RegexFilter.apply`, `TakeFirstFilter.apply`, `NumberParseRegexFilter`'s matching path, and `exact_match_hf_evaluate` verbatim out of the real source (`lm_eval/filters/extraction.py`, `lm_eval/filters/selection.py`, `lm_eval/tasks/bbh/cot_zeroshot/utils.py`, `lm_eval/api/metrics.py`) and ran them, unmodified, against a real `bbh_cot_zeroshot_object_counting` test item pulled live from the dataset the task actually loads (`SaylorTwift/bbh`, config `object_counting`, test split, row 0 — question: *"I have a flute, a piano, a trombone, four stoves, a violin, an accordion, a clarinet, a drum, two lamps, and a trumpet. How many musical instruments do I have?"*, target: `"8"`; the stoves and lamps are deliberately non-instrument distractors). We constructed two model completions that both correctly reason to 8 and differ only in their last sentence:
+
+```
+--- Response A: ends "...Counting the instruments: 8. So the answer is 8." ---
+strict-match extracted:     '8'          -> exact_match = 1.0
+flexible-extract extracted: '8'          -> exact_match = 1.0
+
+--- Response B: ends "...Counting the instruments: 8. Therefore, the final answer is 8." ---
+strict-match extracted:     '[invalid]'  -> exact_match = 0.0
+flexible-extract extracted: '8'          -> exact_match = 1.0
+```
+
+Same reasoning, same correct count, same real grading code, same real target — one phrasing choice, in the model's own final sentence, flips `strict-match` from 1.0 to 0.0. `flexible-extract` (and a human reading the response) sees no difference at all.
+
+**Reachability.** This isn't a code path that requires an unusual flag. `strict-match` is defined directly in every `cot_zeroshot` task's shipped `filter_list` and is the exact example the harness's own `docs/task_guide.md` uses to explain what a filter name is (quoting it verbatim: *"if trying to aggregate over the `exact_match` metric using `strict-match` filter for `bbh_cot_zeroshot`..."*). Anyone running `lm_eval --tasks bbh_cot_zeroshot_object_counting` (or any of the other 26) and reading the per-task results table gets this number by default, with no extra configuration. The one thing it does *not* reach is the `bbh_cot_zeroshot` group's own official aggregate score: `_bbh_cot_zeroshot.yaml`'s `aggregate_metric_list` pins `filter_list: flexible-extract`, so the single top-line number anyone gets from running the whole group is unaffected by this bug. The exposure is specifically the per-task `strict-match` column — which is still a real, named, documented metric, just not the one the group aggregates on by default.
+
+**What we're not claiming.** We did not run any real model through this and are not claiming a measured pass-rate drop — we have no data on how often real completions end with "the final answer is" versus the four recognized phrasings, and that rate would vary by model and prompting. What we demonstrated is the mechanism: a correct, naturally-phrased answer is scored incorrect by `strict-match` for reasons that have nothing to do with the model's reasoning. We considered tagging this `format-gating` (the project's empty category) since the Picker is nudged to prefer it when it genuinely fits, but it doesn't: `format-gating` is for a model forced into an unnatural response *shape* (prose vs. a schema, a token vs. reasoning), and nothing here forces any shape — the model writes identical free-form CoT prose either way. This is `grader-strictness` by the project's own definition: brittle regex/exact-match parsing rejecting a correct value because of a valid paraphrase of the surface form wrapped around it, not because the value itself is wrong.
+
+**Prior art, checked and disclosed.** We searched the `lm-evaluation-harness` issue tracker (`strict-match`, `bbh regex`, `"final answer"`, `"The final answer is"`, `lookbehind`, `cot_zeroshot strict`) and found no report of this specific gap in BBH's `cot_zeroshot` strict-match regex. We did find the same *failure mode* reported against different tasks in the same codebase, which we're disclosing rather than treating as unrelated: [#3404](https://github.com/EleutherAI/lm-evaluation-harness/issues/3404) reports that GPQA's `strict-match` regex doesn't match the phrasing its own few-shot exemplars actually use (a prompt/regex mismatch, not a missing phrasing variant — GPQA's few-shot template does specify a phrasing, and the regex just doesn't match what the exemplars show), and a closed-over-fewshot-mismatch issue exists for `mgsm_native_cot` as well. Both confirm that this class of bug (a fixed `strict-match` regex drifting out of sync with what a model actually, correctly produces) is a recurring pattern in this harness, but neither one is this bug: ours is zero-shot with no exemplar at all, and the missing alternative (`"final answer is"` without a colon) is absent from the pattern everywhere, not just misaligned with one prompt template.
+
+## Why it matters
+
+Severity is "low," scoped tightly. It affects 27 of 27 `cot_zeroshot` BBH subtasks' `strict-match` sub-metric specifically — a real, always-computed, officially-documented number — but not the `bbh_cot_zeroshot` group's own headline aggregate, which uses `flexible-extract` and is immune to this exact mechanism. It also doesn't touch `cot_fewshot` or plain `fewshot` at all (no `strict-match` filter exists there), and the plain (non-CoT) `zeroshot` variant's own `strict-match` filter is a different, unrelated mechanism (bare `take_first` with no regex). We have no measurement of how often this actually fires against real model completions. What we're confident of is narrower and purely mechanical: the regex that defines `strict-match` for zero-shot CoT BBH is missing an obvious, natural phrasing alternative that its own sibling phrase ("the answer is", no colon) shows the pattern's author clearly intended to support in general — just not for "final answer."
+
+## Response from EleutherAI (lm-evaluation-harness)
+
+No response as of 2026-12-03; outreach has not yet been attempted.
+
+## What would fix it
+
+Add a fifth alternative, `(?<=The final answer is )(.*)(?=.)`, to the regex string repeated in each of the 27 `lm_eval/tasks/bbh/cot_zeroshot/*.yaml` files (the shared `_cot_zeroshot_template_yaml` only carries the prompt and metric config, not this pattern, which is why it's duplicated 27 times rather than defined once) — mirroring the "is"-form that already exists for the shorter phrase. This is a one-line regex change, requires no retraining or re-running of existing model completions to take effect retroactively on cached outputs, and would make `strict-match`'s behavior for "final answer" consistent with its own existing behavior for "answer."
