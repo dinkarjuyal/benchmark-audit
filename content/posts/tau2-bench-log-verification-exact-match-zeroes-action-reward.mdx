@@ -1,0 +1,97 @@
+---
+title: "tau2-bench: reformatting a correctly-verified phone number zeroes a banking task's entire reward"
+slug: "tau2-bench-log-verification-exact-match-zeroes-action-reward"
+date: "2026-12-01"
+benchmark: "tau2-bench"
+benchmarkOwner: "Sierra Research"
+taxonomyTags: ["grader-strictness"]
+severity: "low"
+summary: "One banking_knowledge task in tau2-bench is scored entirely on whether the agent's tool-call arguments exactly equal the gold trajectory's. The gold's identity-verification call stores a customer's phone number as a free-text string with no canonical form. We reproduced, with the real tool and the real scorer, that logging the exact same verified customer with the same phone number in a different (but equally valid) punctuation format zeroes the task's reward, even though the real tool itself accepts the reformatted value and produces an identical outcome."
+evidence:
+  - "https://github.com/sierra-research/tau2-bench/blob/eb922f20204e3ed2e639699c87c6844f294d48e2/src/tau2/data_model/tasks.py"
+  - "https://github.com/sierra-research/tau2-bench/blob/eb922f20204e3ed2e639699c87c6844f294d48e2/src/tau2/domains/banking_knowledge/tools.py"
+  - "https://github.com/sierra-research/tau2-bench/blob/eb922f20204e3ed2e639699c87c6844f294d48e2/src/tau2/evaluator/evaluator_action.py"
+  - "https://github.com/sierra-research/tau2-bench/blob/eb922f20204e3ed2e639699c87c6844f294d48e2/data/tau2/domains/banking_knowledge/tasks/task_083.json"
+  - "https://github.com/sierra-research/tau2-bench/issues/753"
+  - "https://github.com/sierra-research/tau2-bench/issues/633"
+outreachStatus: "not_contacted"
+outreachLog: []
+draft: true
+---
+
+## What's being claimed
+
+[tau2-bench](https://github.com/sierra-research/tau2-bench) is the successor to the original tau-bench: an LLM plays a customer-service agent across several domains (airline, retail, telecom, banking_knowledge, intake), and most tasks are scored by replaying a gold reference trajectory and comparing the resulting database state. A small minority of tasks instead use `RewardType.ACTION`: the task's own data declares that the only thing that matters is whether the agent's tool calls exactly match a fixed list of gold actions, via `Action.compare_with_tool_call`. The promise of this scoring mode is the same as any exact-match grader in this project's taxonomy: it should accept a correct action and reject an incorrect one, regardless of a coincidental difference in how a free-text argument happens to be written.
+
+## What we found
+
+`ACTION` scoring is rare: of banking_knowledge's 97 tasks, only 9 use `reward_basis = ["ACTION"]`, and `RewardType`'s own docstring in `src/tau2/data_model/tasks.py` says it is "not used in airline/retail/telecom" at all. We confirmed this twice, independently, by two different methods: once by loading every task through the real Pydantic `Task` model, and once (for this post) by a plain JSON scan of every `data/tau2/domains/banking_knowledge/tasks/task_*.json` file with no framework code involved, checking `evaluation_criteria.reward_basis` directly. Both methods agree on the same 9 task IDs: `004, 008, 012, 014, 032, 033, 034, 035, 083`.
+
+Of those 9, 8 only compare short, enum-like fields (`transfer_to_human_agents`'s `reason`, or `agent_tool_name`), or compare nothing at all (`compare_args: []`). Exactly one, **task_083**, compares a tool call with free-text identity fields and `compare_args: null` (meaning every argument key gets compared): its first gold action is
+
+```json
+{
+  "action_id": "083_0",
+  "name": "log_verification",
+  "arguments": {
+    "name": "Diana Kowalski",
+    "user_id": "dk83f5c2a1",
+    "address": "2901 South Lamar Blvd, Austin, TX 78704",
+    "email": "diana.kowalski@photoworks.com",
+    "phone_number": "512-555-0734",
+    "date_of_birth": "06/14/1987",
+    "time_verified": "2025-11-14 03:40:00 EST"
+  },
+  "compare_args": null
+}
+```
+
+`Action.compare_with_tool_call` (`src/tau2/data_model/tasks.py:178-195`) does exact dict equality on every argument:
+
+```python
+tool_args = {k: v for k, v in tool_call.arguments.items() if k in compare_args}
+action_args = {k: v for k, v in self.arguments.items() if k in compare_args}
+return tool_args == action_args
+```
+
+The real tool it's checking, `KnowledgeTools.log_verification` (`src/tau2/domains/banking_knowledge/tools.py:482-525`), does zero validation or normalization of any of these fields — it stores whatever string it's given verbatim into a DB record, after checking only that 2-of-4 identity fields were confirmed per its own docstring ("Call this tool after you have verified a user by confirming 2 out of 4 identity fields"). Nothing about the tool, or the task, requires the phone number to be written `512-555-0734` rather than `(512) 555-0734` — both are the same ten digits, and the number itself came from the simulated customer's own conversational input, not from any canonical record the agent could look up.
+
+We reproduced this with the real pinned source, not a reimplementation — cloned at `eb922f20204e3ed2e639699c87c6844f294d48e2`, real `Task` model, real `Environment`, real `log_verification` tool call, real `Action.compare_with_tool_call`:
+
+```
+--- Real tool call, GOLD-exact phone_number ("512-555-0734") ---
+Verification logged successfully.
+  - User: Diana Kowalski (ID: dk83f5c2a1)
+  - Verified at: 2025-11-14 03:40:00 EST
+
+--- Real tool call, REFORMATTED (punctuation-only) phone_number ("(512) 555-0734") ---
+Verification logged successfully.
+  - User: Diana Kowalski (ID: dk83f5c2a1)
+  - Verified at: 2025-11-14 03:40:00 EST
+
+--- Real Action.compare_with_tool_call on each ---
+exact match      : True
+reformatted match: False
+```
+
+The tool succeeds identically both times — same user, same outcome, same real DB write. Only the comparator's verdict changes. Since `ActionEvaluator.calculate_reward` requires `all(result.action_match for result in action_checks)` (`src/tau2/evaluator/evaluator_action.py`), and task_083's reward is computed purely from `ACTION` with no `DB` component, this single punctuation difference on one argument is enough to zero the entire task's reward for an agent that verified the right customer, called the right tool, and logged the right facts.
+
+Reachability: this requires no CLI flag and no non-default configuration. `reward_basis: ["ACTION"]` is a property of the shipped task file itself, and `src/tau2/evaluator/evaluator.py`'s default `EvaluationType.ALL` includes `ACTION` whenever a task's own `reward_basis` names it — exactly the path a normal `tau2 run --domain banking_knowledge` takes.
+
+**Prior art, checked and disclosed.** This exact task, tool, and scoring function were already the subject of an extraordinarily thorough 20-item audit, [issue #753](https://github.com/sierra-research/tau2-bench/issues/753) ("Issues in Tau Banking," open), which independently replayed every gold action in all 97 banking_knowledge tasks and catalogs several closely adjacent brittleness problems in the same `compare_with_tool_call`/`log_verification` pair — including, specifically, item 10 ("Identity records depend on an exact timestamp string") and item 8 (`compare_args` configured inconsistently across `log_verification` tasks). We read #753 in full before writing this up. It does not mention `phone_number`, `email`, or `address` anywhere, and its own analysis of the one adjacent field it does cover, `time_verified`, explicitly concludes that field's brittleness is "an agent error, not unfair scoring" — because the clock is frozen and `get_current_time` always returns the exact expected string, so a capable agent has a canonical value to reach for. That escape hatch does not exist for `phone_number`, `address`, `email`, or `date_of_birth`: these values originate from the simulated customer's own dialogue, not from any tool the agent can query, so there is no canonical form for an agent to match beyond whatever string the task author happened to type into the gold trajectory.
+
+**Correction (2026-12-02):** an independent review flagged that #753 says more about task_083's `ACTION` scoring specifically than the paragraph above first disclosed. Three more items in the same 20-item table name 083's exact-match comparator directly: item 1 (the gold dispute calls, actions 083_1–083_4, omit a required tool parameter and compare non-canonical argument strings via exact equality), item 6 ("Exact string match on JSON arguments," listing 083 and all `call_discoverable_*` checks as affected), and item 14 ("Omitted arguments pass an exact check... shown on 083," i.e. `compare_args: null` lets empty-argument calls satisfy a check). All three are about 083's *other* gold actions (083_1 through 083_4, and the general omitted-argument behavior) — none mention 083_0's `log_verification` call or its `phone_number`/`address`/`email`/`date_of_birth` fields. So #753 already establishes, more broadly than we first credited it with, that task_083's exact-match comparator is unreliable from several independent angles; this post's specific claim about 083_0's free-text identity fields remains a distinct, uncovered instance of that same general problem, not a new discovery that the comparator itself is brittle.
+
+[Issue #633](https://github.com/sierra-research/tau2-bench/issues/633) (open) separately reports `time_verified` formatting breaking the unrelated DB-hash-based reward used by banking_knowledge's other 87 tasks, and its proposed fix explicitly canonicalizes only that one field — it would not touch task_083's `ACTION`-based scoring or its other identity fields even if merged. We also checked #568, #557, and #658, which report different `compare_with_tool_call` defects (missing arguments passing, list-order sensitivity, and duplicate gold entries being satisfied by one call) — none involve value-format equivalence on free-text fields. We found no existing report of this specific mechanism.
+
+## Why it matters
+
+Severity is "low," scoped tightly: this affects exactly one task (083) out of banking_knowledge's 97, which is itself one of five domains in tau2-bench, and the underlying `ACTION` reward mode this depends on is explicitly not used in the airline, retail, or telecom domains at all. It would not move any aggregate leaderboard number by a measurable amount. We're not claiming this is the central problem with tau2-bench's banking_knowledge domain — #753 already makes a much larger, more systematic case for that, and we'd point anyone evaluating that domain to #753 first. What we add is narrower and specific: a free-text, customer-supplied field with no canonical form is scored with the same byte-exact equality the project applies everywhere else, and for exactly these fields (unlike the adjacent timestamp case #753 analyzes) there is no "right" format an agent could converge on even in principle.
+
+## Response from Sierra Research
+
+No response as of 2026-12-01; outreach has not yet been attempted.
+
+## What would fix it
+
+For `log_verification`'s `phone_number`, `address`, `email`, and `date_of_birth` fields specifically, either exclude them from `compare_args` (the way several other `log_verification` tasks already do, per #753's own survey of inconsistent `compare_args` configuration) and score verification on the fields that do have a canonical form, or normalize free-text fields before comparison (digits-only for phone numbers, case-folded/whitespace-collapsed for email and address) rather than comparing raw strings. Either change is local to task_083's task data or to `compare_with_tool_call`, and wouldn't require touching the 87 database-scored banking_knowledge tasks #633 is about.
