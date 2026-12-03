@@ -6,7 +6,7 @@ benchmark: "IFEval (Instruction-Following Eval)"
 benchmarkOwner: "Google Research"
 taxonomyTags: ["task-validity", "harness-bugs", "grader-strictness"]
 severity: "low"
-summary: "Three independent, reproduced defects in IFEval's 541-prompt set and its own grading code. The novel one: 5 prompts pair a 'repeat this verbatim' instruction with a second instruction the repeated text already violates, making them mathematically unsatisfiable. The other two (the letter_frequency checker's unseeded random-letter substitution, and the language-detection gate misclassifying short all-caps English) are real and independently reproduced here, but already reported as google-research#3427 three months before this post, with two unmerged fix PRs attached."
+summary: "Three independent, reproduced defects in IFEval's 541-prompt set and its own grading code. The novel one: 5 prompts pair a 'repeat this verbatim' instruction with a second instruction the repeated text already violates, making them mathematically unsatisfiable. The other two (the letter_frequency checker's unseeded random-letter substitution, and the language-detection gate misclassifying short all-caps English) are real and independently reproduced here, but already reported as google-research#3427 three months before this post, with one open fix PR (#3428) and a second, CLA-blocked PR (#3454) proposing the same fix."
 evidence:
   - "https://github.com/google-research/google-research/blob/e2c3f9b85ff9804147541060bf35d68bf14f2258/instruction_following_eval/instructions.py"
   - "https://github.com/google-research/google-research/blob/e2c3f9b85ff9804147541060bf35d68bf14f2258/instruction_following_eval/data/input_data.jsonl"
@@ -66,7 +66,7 @@ len= 323  en= 50/50  all_results={'en': 50}  text='WORLD WAR II WAS A GLOBAL CON
 
 Short, all-caps responses are misclassified every time (always as "non-English," though which specific wrong language varies call to call); once the response passes roughly 60 characters, `langdetect` gets it right consistently. Of the 25 dataset rows using this checker, key 1645 is the one that explicitly asks for a short (10-word) response, which is exactly the regime the sweep above shows is unreliable.
 
-**Correction (2026-12-02): defects #2 and #3 are already reported, and we should have found that before publishing.** [google-research#3427](https://github.com/google-research/google-research/issues/3427), opened 2026-09-10 — three months before this post's original 2026-11-19 publish date — reports both the letter_frequency substitution (citing the same key, 1122) and the unseeded langdetect gate, in the same combined issue. It has two open, unmerged fix PRs attached: #3428 (opened the same day) and #3454 (opened 2026-10-24, which independently also found key 1129, the second row we cite above). There's also #3103/#3361, a related-but-different report about contradictory IFEval prompts under other keys, not overlapping with anything in this post. Defect #1, the five unsatisfiable `combination:repeat_prompt` rows, has no prior report we could find across many search angles and appears genuinely novel; its count (5, keys 374/1627/3369/3371/3718) was independently re-derived and holds.
+**Correction (2026-12-02): defects #2 and #3 are already reported, and we should have found that before publishing.** [google-research#3427](https://github.com/google-research/google-research/issues/3427), opened 2026-09-10 — three months before this post's original 2026-11-19 publish date — reports both the letter_frequency substitution (citing the same key, 1122) and the unseeded langdetect gate, in the same combined issue. It has two fix PRs attached, though only one is currently live: #3428 (opened the same day, still open) and #3454 (opened 2026-10-24, which independently also found key 1129, the second row we cite above) — #3454 was auto-closed on 2026-10-28 by Google's CLA bot for an unsigned Contributor License Agreement, not by a maintainer rejecting the fix on its merits, but it is closed, unmerged, and not currently mergeable as filed. There's also #3103/#3361, a related-but-different report about contradictory IFEval prompts under other keys, not overlapping with anything in this post. Defect #1, the five unsatisfiable `combination:repeat_prompt` rows, has no prior report we could find across many search angles and appears genuinely novel; its count (5, keys 374/1627/3369/3371/3718) was independently re-derived and holds.
 
 ## Why it matters
 
@@ -76,9 +76,9 @@ None of these move a headline IFEval score by a measurable amount on their own; 
 
 ## Response from Google Research
 
-No response as of 2026-11-19; outreach has not yet been attempted. When outreach happens, #3427/#3428/#3454 are worth citing directly for defects #2–3 — both already have unmerged patches waiting.
+No response as of 2026-11-19; outreach has not yet been attempted. When outreach happens, #3427/#3428 are worth citing directly for defects #2–3 — #3428 is an open, unmerged patch; #3454 proposed the same fix but is closed (CLA bot, unsigned), so it's relevant as a second independent confirmation of the bug, not as a patch to merge.
 
 ## What would fix it
 
 1. **Unsatisfiable prompts** (this post's own contribution): either drop the 5 rows (1627, 3718, 3371, 374, 3369) or edit their `prompt_to_repeat` text so it no longer contains the thing the paired instruction forbids.
-2. **Letter-frequency substitution and the language gate**: already fixed in two open PRs against google-research#3427 (#3428, #3454) — merging either closes this, no new fix needed from us.
+2. **Letter-frequency substitution and the language gate**: a fix already exists as an open PR against google-research#3427, #3428 — merging it closes this, no new fix needed from us. A second attempt at the same fix, #3454, was auto-closed for an unsigned CLA before review; reviving it would also work, but it isn't currently mergeable as filed.
