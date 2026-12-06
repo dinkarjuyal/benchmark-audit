@@ -166,14 +166,14 @@ and the daily run was gated off on nearly every run from 2026-11-20 to
 bottleneck. The routine's 6-hourly schedule is outside Meta's remit.
 
 2026-12-06 — Picker prior-art-first step; QA prior-art and
-cited-status bullet — Evidence (window 2026-11-29 to 2026-12-06): five
-of the seven merged non-audit PRs in the window were post-publication
-corrections of the same family: #14 (BFCL, prior art gorilla#1355/#1377
-missed), #15 (IFEval, prior art for 2 of 3 defects missed), #21 (IFEval
-post said google-research#3454 was open; it was closed), plus 757030a
-(WebArena task 386 bug already filed upstream as issue #275) and
-dd88a37 (tau2 PR #19, 3 more items in tau2-bench#753 disclosed after
-draft). Separately, issue #18 (2026-12-01): both target attempts
+cited-status bullet — Evidence (window 2026-11-29 to 2026-12-06): of the
+five post-publication correction PRs merged (#14, #15, #16, #20, #21),
+three were prior-art or cited-status misses: #14 (BFCL, prior art
+gorilla#1355/#1377 missed), #15 (IFEval, prior art for 2 of 3 defects
+missed), #21 (IFEval post said google-research#3454 was open; it was
+closed). Before the window, 757030a (2026-11-28) disclosed that WebArena
+task 386's bug was already upstream issue #275, and dd88a37 (2026-12-02)
+added 3 more tau2-bench#753 items to PR #19 after draft. Separately, issue #18 (2026-12-01): both target attempts
 (MMLU-Pro, Terminal-Bench) were fully reproduced and then killed by prior
 art (e.g. MMLU-Pro #7, #64, #84), burning the whole daily budget; the
 prior-art search came after the Engineer work. Moving the search before
