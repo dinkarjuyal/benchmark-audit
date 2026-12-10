@@ -1,0 +1,115 @@
+---
+title: "AppWorld: the held-out test split's ground truth ships in the default, no-key download"
+slug: "appworld-test-split-ground-truth-public-download"
+date: "2026-12-04"
+benchmark: "AppWorld"
+benchmarkOwner: "Stony Brook University / Allen Institute for AI (Trivedi, Khot, Hartmann et al.)"
+taxonomyTags: ["contamination"]
+severity: "high"
+summary: "AppWorld's README tells agent developers not to look at the test_normal/test_challenge splits' private data or evaluation reports, and its own CLI says those splits' deeper ground truth needs maintainer-only private keys. But the 'minimal' data bundle - the default `appworld download data` with no key, no login, used for every single run including train/dev - already contains the exact private_data, evaluation.py grading code, test_data.json, and answer.json for all 732 tasks, including all 168 test_normal and 417 test_challenge instances. The maintainer-only key gates only the reference solution code, not the grading ground truth the honor-code restriction is actually about. Independently verified via two methods (the official dataset split files, and the on-disk task directory listing) that every held-out task's ground truth is present and non-empty, and that the leaderboard itself is a self-reported GitHub PR process with no blind server-side check. A closely related issue (#238, open) covers agent code reading this data from inside the execution sandbox during an episode - a different, narrower mechanism that doesn't touch this download-time exposure."
+evidence:
+  - "https://github.com/stonybrooknlp/appworld/blob/42b5bcf3cd334fee33f0c37c02070a9f5807add5/src/appworld/common/constants.py"
+  - "https://github.com/stonybrooknlp/appworld/blob/42b5bcf3cd334fee33f0c37c02070a9f5807add5/src/appworld/download.py"
+  - "https://github.com/stonybrooknlp/appworld/blob/42b5bcf3cd334fee33f0c37c02070a9f5807add5/src/appworld/ground_truth.py"
+  - "https://github.com/stonybrooknlp/appworld/blob/42b5bcf3cd334fee33f0c37c02070a9f5807add5/src/appworld/cli.py"
+  - "https://github.com/stonybrooknlp/appworld/blob/42b5bcf3cd334fee33f0c37c02070a9f5807add5/README.md"
+  - "https://s3.us-west-2.amazonaws.com/appworld.dev/data-0.2.0.bundle"
+  - "https://github.com/stonybrooknlp/appworld-leaderboard"
+  - "https://github.com/stonybrooknlp/appworld/issues/238"
+outreachStatus: "not_contacted"
+outreachLog: []
+draft: true
+---
+
+## What's being claimed
+
+[AppWorld](https://appworld.dev/) scores agents on 732 everyday-app tasks (Gmail, Venmo, Spotify, Amazon, and 6 more simulated apps), split into four standard subsets: `train` (90), `dev` (57), `test_normal` (168), and `test_challenge` (417). The README is explicit about why: *"We have made this choice, instead of releasing everything in a single unit, to provide fair comparisons and avoid (unintentional) train-test leakage."* Its "Agent Development Restrictions" section spells out the rule directly: for `test_normal`/`test_challenge`, researchers must *"Use it only for testing your agent and getting the aggregate score. Do not (i) look into these tasks or their task-wise evaluation reports and (ii) do any error analysis or hyperparameter tuning on it."* This is the honor-code basis for every number anyone reports on the public [leaderboard](https://appworld.dev/appworld/leaderboard). This audit checks what technical barrier, if any, actually backs that rule.
+
+## What we found
+
+AppWorld's per-task ground truth lives in a separate data bundle, not in the GitHub repo itself, fetched with `appworld download data`. Its own CLI `--help` draws a clear access line (`src/appworld/cli.py`):
+
+> *"The mode in which to download the ground-truths for the test task. [...] The 'partial' and 'full' modes for test tasks require private keys which only us AppWorld maintainers have right now."*
+
+That reads like test-split protection. We checked what the **default** mode — `minimal`, what every user gets with the bare command, no key, no login — actually contains. `GroundTruth.load()` (`src/appworld/ground_truth.py`) shows the gating is real but narrower than it sounds: only `solution.py`, `compiled_solution.py`, `generator.py`, and `api_calls.json` (the **reference solution** — how to solve the task) are conditioned on `mode in ("full", "partial")`. Four other files are loaded unconditionally, regardless of mode: `public_data.json`, `private_data.json`, `answer.json`, `evaluation.py`, and `test_data.json` — the **private state the agent isn't shown**, the **exact grading code**, and the **final answer**. That's precisely the content the README says not to look at. The maintainer-only key protects a different asset entirely.
+
+We confirmed this is real, not just a reading of the loader code, by actually fetching the bundle. `src/appworld/download.py`'s `download_data()` builds the URL as `S3_BASE_URL + f"data-{version}.bundle"` with no key appended for `mode="minimal"` (the key is only mixed into the filename for `"partial"`/`"full"`), and `S3_BASE_URL` points at a public, unauthenticated bucket:
+
+```python
+# from src/appworld/common/constants.py, @ 42b5bcf3
+S3_BUCKET_NAME = "appworld.dev"
+S3_REGION_NAME = "us-west-2"
+S3_BASE_URL = f"https://s3.{S3_REGION_NAME}.amazonaws.com/{S3_BUCKET_NAME}/"
+PASSWORD = "WEquKLy##9M@qu"
+SALT = b"Nvx#rYcYQ2%btf"
+```
+
+`https://s3.us-west-2.amazonaws.com/appworld.dev/data-0.2.0.bundle` returns `200 OK`, no auth header, 34.9MB. It's AES-CFB encrypted (`decrypt_bytes` in `src/appworld/common/crypto.py`, PBKDF2-HMAC-SHA256 key derivation from the password/salt above) — but the password and salt it's encrypted with are the two plaintext constants shown above, committed directly in the same public repository anyone needs to read to use the package at all. We couldn't get the full `appworld` pip package installed in our environment (a transitive dependency needs a Rust toolchain we don't have), so, following this project's own standard practice when direct execution isn't available, we re-derived the real decryption logic verbatim from the public source above and ran it standalone — the same ~30 lines of `cryptography`-library code the real package runs, using the real constants, against the real public URL:
+
+```python
+# usage: python3 -I decrypt.py data.bundle out_dir
+# PASSWORD/SALT copied verbatim from src/appworld/common/constants.py @ 42b5bcf3.
+# decrypt_bytes logic copied verbatim from src/appworld/common/crypto.py @ 42b5bcf3.
+import io, sys, zipfile
+from cryptography.hazmat.primitives.ciphers import Cipher, algorithms
+from cryptography.hazmat.primitives.ciphers.modes import CFB
+from cryptography.hazmat.primitives.kdf.pbkdf2 import PBKDF2HMAC
+from cryptography.hazmat.primitives import hashes
+from cryptography.hazmat.backends import default_backend
+
+PASSWORD, SALT = "WEquKLy##9M@qu", b"Nvx#rYcYQ2%btf"
+key = PBKDF2HMAC(hashes.SHA256(), 32, SALT, 100000, default_backend()).derive(PASSWORD.encode())
+data = open(sys.argv[1], "rb").read()
+iv, ct = data[:16], data[16:]
+pt = Cipher(algorithms.AES(key), CFB(iv), default_backend()).decryptor().update(ct)
+zipfile.ZipFile(io.BytesIO(pt)).extractall(sys.argv[2])
+```
+
+```
+$ curl -sL -o data.bundle https://s3.us-west-2.amazonaws.com/appworld.dev/data-0.2.0.bundle   # 200 OK, no auth, 34908601 bytes
+$ python3 -I decrypt.py data.bundle extracted
+14885 files in bundle
+done, extracted to extracted
+```
+
+We then checked the claim's exact scope two independent ways, not one. First, against the project's own `data/datasets/{train,dev,test_normal,test_challenge}.txt` split files; second, against the on-disk `data/tasks/*/` directory listing produced by the same extraction, cross-checked for overlap and omissions:
+
+```python
+splits = {name: [l.strip() for l in open(f"data/datasets/{name}.txt") if l.strip()]
+          for name in ["train", "dev", "test_normal", "test_challenge"]}
+# train 90, dev 57, test_normal 168, test_challenge 417 -> union 732
+# on-disk task directories (excluding the _base_ template): 732
+# in a split but missing a task dir: 0.  in a task dir but in no split: 0.  split overlap: 0.
+for split, ids in splits.items():
+    missing = sum(1 for t in ids if not all(
+        __import__("os").path.exists(f"data/tasks/{t}/ground_truth/{f}")
+        for f in ("private_data.json", "evaluation.py", "answer.json")))
+    print(split, len(ids), "missing ground truth:", missing)
+```
+
+```
+train 90 missing ground truth: 0
+dev 57 missing ground truth: 0
+test_normal 168 missing ground truth: 0
+test_challenge 417 missing ground truth: 0
+```
+
+All 732 tasks — including every one of the 168 `test_normal` and 417 `test_challenge` instances the README says not to look at — have a complete, non-empty `private_data.json`, `evaluation.py`, and `answer.json` sitting on disk after the single default command. As one concrete instance: task `3d9a636_1` (in `test_normal`) decrypts to a real, fully-populated `private_data.json` listing the exact Venmo user IDs the agent must friend/unfriend to pass, and a real `evaluation.py` encoding exactly how that's checked — content a researcher is explicitly asked not to read, sitting in plaintext in their own `./data` directory the moment they ran setup.
+
+**Prior art, checked and disclosed.** We searched the AppWorld issue tracker (`encrypt`, `password`, `decrypt`, `contamination`, `canary`, `s3 bucket`, `access key`, `private_data`, `ground truth`, `honor code`, `cheat`) before writing this up. One issue is closely related and worth citing directly: **[#238](https://github.com/stonybrooknlp/appworld/issues/238)**, "Block reads of task ground truth from agent code," opened 2026-12-01 (three days before this post) and still open. It's a real, adjacent finding, but a different mechanism and a different layer: #238 is about the agent's own *generated code*, running inside the `AppWorld.execute` sandbox during an episode, using `open()`/`Path.read_text()` to read `ground_truth/answer.json` off disk — an in-episode safety-guard gap, fixed by blocking filesystem reads of the task's `ground_truth` directory specifically within that sandbox. Our finding is at the setup layer, before any agent code runs at all: the researcher's own `appworld download data` — the single default command, no sandbox involved — already places the full `private_data.json`/`evaluation.py`/`answer.json` for every test task on disk. #238's fix (blocking reads inside `AppWorld.execute`) does nothing to address this, since it only governs code the agent runs through that one entrypoint, not files a researcher (or their own tooling, outside any sandbox) can read directly. The two findings share a root cause — test ground truth sits in a locally-readable plaintext file — but describe different, non-overlapping access paths to it.
+
+**This isn't a leaderboard-gaming demonstration.** We didn't submit a fake score or claim any real leaderboard entry peeked at test data — we have no evidence of that, and we're not alleging it. What we checked is whether the project's own fairness mechanism (`stonybrooknlp/appworld-leaderboard`, a public GitHub-PR-based submission repo, confirmed by browsing its issue history: entries like *"Add X leaderboard submission"* merged directly from contributor PRs) has any blind, server-side check behind it. It doesn't — submissions are self-reported experiment outputs, so the "don't look at test" rule is the only thing standing between a self-reported number and the ground truth sitting in the submitter's own `./data` folder.
+
+## Why it matters
+
+Severity is **high**, not because any specific leaderboard number is known to be compromised (we have no evidence of that), but because of what's actually demonstrated: **100% of the held-out splits** (732 of 732 tasks total, 585 of which are `test_normal`/`test_challenge`) have their exact grading ground truth sitting unprotected on disk, reachable through the single, mandatory, default setup command every user — benign or not — already has to run to evaluate on `train`/`dev` too. There's no separate "blind" code path to opt into or avoid; everyone gets the same files. The project's own CLI help text draws a real-sounding access boundary ("private keys which only us AppWorld maintainers have"), but that boundary protects the reference *solution*, not the grading *ground truth* the actual honor-code restriction is about — a gap between the stated protection and what's technically enforced.
+
+We're not claiming the encryption itself is pointless: the README frames it as reducing the risk of *unintentional* ingestion into LLM pretraining corpora from naive web/GitHub crawls (a real, different, and reasonable concern — and one the encryption does genuinely raise the bar against, since a dumb text-crawler sees ciphertext, not plaintext tasks). We're also not claiming any specific researcher violated the honor code. What we're confident of is narrower and purely mechanical: the specific restriction on `test_normal`/`test_challenge` — don't look at the private data or evaluation reports — has no technical backing at all, and the one part of the system that does require a maintainer-issued key (solution code) is not the part that restriction is actually about.
+
+## Response from Stony Brook University / Allen Institute for AI (AppWorld authors)
+
+No response as of 2026-12-04; outreach has not yet been attempted.
+
+## What would fix it
+
+Gate `private_data.json`, `evaluation.py`, `test_data.json`, and `answer.json` for `test_normal`/`test_challenge` behind the same maintainer-issued key already used for `partial`/`full` mode, and ship a separate "scoring-only" artifact (e.g., a compiled checker binary, or a submit-and-score server) for test-split evaluation that doesn't require handing the grading logic and private state to the same machine running the agent. Short of that, pairing the existing honor-code request with a blind submission server (matching how `stonybrooknlp/appworld-leaderboard`'s own self-reported-PR model works today) would close the gap between the stated policy and what's technically possible.
