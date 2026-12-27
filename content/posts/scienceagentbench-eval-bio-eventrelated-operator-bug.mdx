@@ -1,0 +1,90 @@
+---
+title: "ScienceAgentBench: one task's grading script rewards wrong answers and fails its own gold-standard solution"
+slug: "scienceagentbench-eval-bio-eventrelated-operator-bug"
+date: "2026-12-10"
+benchmark: "ScienceAgentBench"
+benchmarkOwner: "Ohio State University NLP Group (Chen, Chen, Su, Zhang, Su et al.)"
+taxonomyTags: ["grader-strictness"]
+severity: "low"
+summary: "The eval script for ScienceAgentBench's bio_eventrelated_analyze task has a `==` where two of its four per-row grading criteria need a `-`. We ran the real, unmodified eval() function against a byte-identical copy of the benchmark's own gold-reference answer: it scored 0/1 ('12 / 16' cells). We then ran it against a deliberately wrong answer (two columns off by 999): it scored 1/1 ('16 / 16'). On this task, the grading script fails correct answers and passes wrong ones, not just one or the other. A prior independent audit (BenchGuard, arXiv:2604.24955) reported a different, already-fixed defect on this same task (a wrong input filename in the instructions); that fix shipped in ScienceAgentBench's own April 2026 'verified' release, but this separate eval-script bug, in a different file, survived it undetected. Scope: 1 of 110 real eval_programs files, 1 of 102 tasks."
+evidence:
+  - "https://github.com/OSU-NLP-Group/ScienceAgentBench/blob/cc87b58cddf3954673c8ed29ac0d5a4a081b5d00/compute_scores.py"
+  - "https://github.com/OSU-NLP-Group/ScienceAgentBench/blob/cc87b58cddf3954673c8ed29ac0d5a4a081b5d00/run_eval.py"
+  - "https://huggingface.co/datasets/osunlp/ScienceAgentBench"
+  - "https://arxiv.org/abs/2604.24955"
+  - "https://github.com/OSU-NLP-Group/ScienceAgentBench/issues/9"
+outreachStatus: "not_contacted"
+outreachLog: []
+draft: true
+---
+
+## What's being claimed
+
+[ScienceAgentBench](https://osu-nlp-group.github.io/ScienceAgentBench/) (paper: [arXiv:2410.05080](https://arxiv.org/abs/2410.05080)) scores LLM agents on 102 real data-driven science tasks pulled from 44 peer-reviewed publications, graded by actually running the agent's generated Python program and checking its output against a gold reference. Each task ships its own grading script (`eval_programs/<name>.py`, wired to the task by the `eval_script_name` field in the official dataset, read directly by `run_eval.py`/`compute_scores.py`). The implicit claim, true of every execution-based benchmark, is that these scripts correctly distinguish a right answer from a wrong one. This audit checks one of them directly.
+
+## What we found
+
+`eval_bio_eventrelated_analyze.py` grades the task `bio_eventrelated_analyze` (biosignal event-related analysis: ECG, respiration, and EDA features) on four per-row criteria:
+
+```python
+criterias = [
+    int(pred.iloc[index]["Condition"] == row["Condition"]),
+    int(abs(round(pred.iloc[index]["ECG_Rate_Mean"], 3) - round(row["ECG_Rate_Mean"], 3)) <= 0.5),
+    int(abs(round(pred.iloc[index]["RSP_Rate_Mean"], 3) == round(row["RSP_Rate_Mean"], 3)) <= 0.5),
+    int(abs(round(pred.iloc[index]["EDA_Peak_Amplitude"], 3) == round(row["EDA_Peak_Amplitude"], 3)) <= 1.0)
+]
+```
+
+The second criterion (`ECG_Rate_Mean`) uses the correct pattern: `abs(difference) <= tolerance`. The third and fourth (`RSP_Rate_Mean`, `EDA_Peak_Amplitude`) have `==` where that line needed `-`: they compute `abs(boolean) <= threshold` instead. Since `abs(True) == 1` and `abs(False) == 0`, this doesn't just make the check lenient or strict in one direction — it inverts one criterion and makes the other vacuous:
+
+- **RSP_Rate_Mean** (threshold 0.5): an exact match gives `abs(True)=1`, and `1 <= 0.5` is `False` — **a correct value fails**. A mismatch gives `abs(False)=0`, and `0 <= 0.5` is `True` — **a wrong value passes**.
+- **EDA_Peak_Amplitude** (threshold 1.0): `abs(bool)` is always `0` or `1`, and both are `<= 1.0` — **this criterion passes unconditionally, regardless of the actual value**.
+
+We ran the real, unmodified `eval()` function twice — not a read of what it would do, an actual call, in both directions:
+
+**Against the benchmark's own gold-standard answer**, used as the "predicted" file (verified byte-identical first):
+
+```
+$ sha256sum pred_results/bio_eventrelated_100hz_analysis_pred.csv \
+            benchmark/eval_programs/gold_results/bio_eventrelated_100hz_analysis_gold.csv
+b10b3de5...504bf89  pred_results/bio_eventrelated_100hz_analysis_pred.csv
+b10b3de5...504bf89  benchmark/eval_programs/gold_results/bio_eventrelated_100hz_analysis_gold.csv
+
+$ python3 -I -c "import eval_bio_eventrelated_analyze as m; print(m.eval())"
+(0, '12 / 16')
+```
+
+The perfect answer fails, 12 of 16 cells, because the RSP criterion rejects an exact match every time.
+
+**Against a deliberately wrong answer** — the same gold CSV with `RSP_Rate_Mean` and `EDA_Peak_Amplitude` both shifted by +999 on every row (confirmed different from the gold file with a real `diff`):
+
+```
+$ python3 -I -c "import eval_bio_eventrelated_analyze as m; print(m.eval())"
+(1, '16 / 16')
+```
+
+The wrong answer passes, 16 of 16. On this task, the grading script doesn't just fail to recognize a correct answer — it actively rewards an incorrect one over a correct one, on the two criteria the bug touches. No program, including the benchmark's own reference solution, can pass this task as currently graded; a program that gets RSP and EDA wrong will.
+
+**Scope, method disclosed.** We scanned all 110 real `eval_programs/*.py` files for the literal pattern `abs(X == Y) <= threshold`, using a parenthesis-aware, multi-line regex (the expression spans several lines in the source, so a plain single-line grep misses it):
+
+```python
+for m in re.finditer(r'abs\(((?:[^()]|\([^()]*\))*)\)\s*<=\s*[\d.]+', src, re.S):
+    if '==' in m.group(1) and ' - ' not in m.group(1):
+        hits.append(fp)
+```
+
+Exactly one file matches, with exactly two occurrences (RSP, EDA). No sibling biosignal eval script (`eval_HRV_analyze.py`, `eval_RRV_analyze.py`, `eval_EDR_analyze.py`, `eval_EOG_analyze.py`, `eval_bio_interval_analyze.py`) has the same pattern. **1 of 110 eval scripts, 1 of 102 tasks.**
+
+**Prior art, checked and disclosed — including a genuine near-miss.** A prior independent audit of this benchmark, BenchGuard ([arXiv:2604.24955](https://arxiv.org/abs/2604.24955), COLM 2026, 12 author-confirmed defects), reports a confirmed defect on what is the same task (`bio_eventrelated_analyze.py` / `eval_bio_eventrelated_analyze.py`, the dataset's instance with that `gold_program_name`): the task's instructions originally named the wrong input file (`ecg_1000hz.csv`, when the reference solution actually reads `bio_eventrelated_100hz.csv`), tagged in BenchGuard's own defect table as an instruction-level ("INST") issue, not an evaluation-script one. We checked whether we'd simply rediscovered that already-reported bug: the current HuggingFace `verified`-split `task_inst` for this exact task already correctly says `bio_eventrelated_100hz.csv`, and no task's `task_inst` across the full 102-row `verified` split contains the string `ecg_1000hz.csv` anywhere (it only appears, correctly, as a sibling filename in a `dataset_folder_tree` listing for a few unrelated tasks). The filename defect BenchGuard reported looks fixed, plausibly as part of the same April 2026 "verified" release the project's README credits with mitigating "false negatives in evaluation." What we found is a different, separate bug: not in the instructions or the gold program (which both correctly reference the right file), but in the eval script's own comparison logic, two lines below a correct example of the exact pattern it needed. BenchGuard's confirmed-defects list doesn't mention it, and we found no GitHub issue, pull request, blog post, or other paper describing it. We also checked [issue #9](https://github.com/OSU-NLP-Group/ScienceAgentBench/issues/9) ("Bug in the best run selection in `calculate_metrics.py`") — unrelated: that's the separate 3-run tie-breaking script, not a per-task eval script, and it was already fixed by a direct commit the same day the issue was filed.
+
+## Why it matters
+
+Severity is **low**, scoped strictly to what's shown: this is 1 of 102 tasks, and fixing it would move a reported aggregate score by roughly one percentage point at most. We're not claiming it affects the benchmark's headline numbers in any meaningful way. What makes it worth reporting precisely is that it's airtight (a real function call, both directions, with a `diff` and a checksum, not an inference about what the code "would" do) and that it demonstrates something sharper than "a correct answer sometimes fails": on two of this task's four criteria, the grading actively prefers wrong over right. It's also a useful data point for how these audits get missed — BenchGuard's own confirmed-defect list, built by scrutinizing this same benchmark's task instructions and gold-program correctness, didn't catch it, because the bug lives in the comparison logic of the eval script itself rather than in the task or the reference solution.
+
+## Response from Ohio State University NLP Group (ScienceAgentBench authors)
+
+No response as of 2026-12-10; outreach has not yet been attempted.
+
+## What would fix it
+
+Fix the two comparison-operator typos in `eval_bio_eventrelated_analyze.py` (`==` → `-`, matching the correct pattern already present two lines above in the same function). More generally, add a regression check that runs the benchmark's own gold programs through every eval script and asserts `success == 1` on each — this would have caught the bug immediately, and would catch the next instance of the same typo anywhere else in the 110-script eval suite.
