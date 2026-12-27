@@ -105,6 +105,15 @@ primarily in the daily routine's own prompt, not this file)
     `grader-strictness` pick; if none is visible, pick on merit as usual.
     This is a tiebreaker, not a quota, and never a reason to take a weaker
     target.
+  - *Added 2026-12-06 (prior art first)*: before handing a target to the
+    Engineer, the Picker must run a quick all-state search of the
+    benchmark's own issue tracker and PRs for the specific defect
+    class it expects to find (a few keyword angles, ~10 minutes, not a full
+    audit). If an open or closed issue already reports the same defect
+    with a real example, treat the target as spent for that angle and
+    move to the next candidate before any repro work is done. This is
+    sourcing hygiene, not a ban: a different, un-reported defect on the
+    same benchmark is still fair game.
 - **Retry bound**: currently 2 target attempts per day before falling back
   to a "nothing found" issue. Adjust if evidence shows this is too tight
   (good targets abandoned early) or too loose (burning a lot of a run on
@@ -122,6 +131,15 @@ primarily in the daily routine's own prompt, not this file)
     draft must record, in the post, the exact method that produced it
     (script or query), and QA should re-derive it once with an
     independent method; a mismatch is resolved or disclosed before ship.
+  - *Added 2026-12-06 (prior art and cited-status check)*: QA must
+    run its own all-state search of the audited project's issue tracker
+    and PRs (several keyword angles) and the post must disclose any
+    related issue/PR, even partial, with its state *and the date it was
+    checked*. Any "open"/"closed"/"fixed" claim about a cited issue or PR
+    is re-fetched at ship time, not carried over from the Engineer's
+    notes. Prior art covering the whole claim kills the finding;
+    prior art covering part of it must be disclosed in the lead, not
+    in a later correction.
 - **Severity rubric**: how "low/medium/high" gets argued from scope. Add
   calibration examples here as real cases accumulate.
 
@@ -146,5 +164,27 @@ review latency was ~12h (#7), ~1d (#8), ~2d (#10), <1d (#11), ~5d (#12),
 and the daily run was gated off on nearly every run from 2026-11-20 to
 2026-11-28 (issue #9), so review bandwidth, not the pipeline, is the
 bottleneck. The routine's 6-hourly schedule is outside Meta's remit.
+
+2026-12-06 — Picker prior-art-first step; QA prior-art and
+cited-status bullet — Evidence (window 2026-11-29 to 2026-12-06): of the
+five post-publication correction PRs merged (#14, #15, #16, #20, #21),
+three were prior-art or cited-status misses: #14 (BFCL, prior art
+gorilla#1355/#1377 missed), #15 (IFEval, prior art for 2 of 3 defects
+missed), #21 (IFEval post said google-research#3454 was open; it was
+closed). Before the window, 757030a (2026-11-28) disclosed that WebArena
+task 386's bug was already upstream issue #275, and dd88a37 (2026-12-02)
+added 3 more tau2-bench#753 items to PR #19 after draft. Separately, issue #18 (2026-12-01): both target attempts
+(MMLU-Pro, Terminal-Bench) were fully reproduced and then killed by prior
+art (e.g. MMLU-Pro #7, #64, #84), burning the whole daily budget; the
+prior-art search came after the Engineer work. Moving the search before
+repro should spare attempts without changing the retry bound (not
+changed; #18 is the only "nothing found" issue so far). Observed, no
+change: the 2026-11-29 nudge worked once (PR #17 BigCodeBench,
+`environment-isolation`; #18 explicitly probed `format-gating`, still 0
+posts); PR #22 (BBH) and #19 (tau2) are `grader-strictness`, #23
+(AppWorld) is open. Not changed, for human consideration: the daily run
+was gated by an open audit PR for 12+ consecutive hourly no-ops on
+2026-12-02/03 (#19 open ~32h) and has been gated by #23 since 2026-12-04,
+so review bandwidth, not the pipeline, is still the bottleneck.
 
 (Earlier: this file is new as of 2026-11-17.)
