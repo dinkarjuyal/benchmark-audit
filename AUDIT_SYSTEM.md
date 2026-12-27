@@ -114,6 +114,14 @@ primarily in the daily routine's own prompt, not this file)
     move to the next candidate before any repro work is done. This is
     sourcing hygiene, not a ban: a different, un-reported defect on the
     same benchmark is still fair game.
+  - *Current nudge (added 2026-12-27)*: three new categories were just
+    added to `src/lib/taxonomy.ts` — `hidden-ceiling`,
+    `aggregate-fragility`, `budget-mismatch` — sourced from the EdgeBench
+    Verified case study on long-horizon agent benchmarks. Zero published
+    posts carry any of them yet. Same tiebreaker rule as above: prefer a
+    candidate testable against one of these (or the existing
+    `environment-isolation`/`format-gating` gap) over another
+    `grader-strictness` pick, on a tie only, never over a stronger find.
 - **Retry bound**: currently 2 target attempts per day before falling back
   to a "nothing found" issue. Adjust if evidence shows this is too tight
   (good targets abandoned early) or too loose (burning a lot of a run on
@@ -140,6 +148,24 @@ primarily in the daily routine's own prompt, not this file)
     notes. Prior art covering the whole claim kills the finding;
     prior art covering part of it must be disclosed in the lead, not
     in a later correction.
+  - *Added 2026-12-27 (confirmed vs. real-but-unconfirmed)*: this is one
+    level stronger than the reachability bullet above — reachability asks
+    whether the defective code path can be hit at all; this asks whether
+    it actually has. A finding is **confirmed** only if re-running or
+    regrading a real shipped task instance demonstrates the score
+    actually changes, or if nondeterminism is shown to affect at least
+    one real instance's outcome. A defect shown only via direct/synthetic
+    construction (calling the function standalone, a hand-built input)
+    without touching any real instance is **real but unconfirmed** —
+    don't drop it, but the post must say so explicitly (e.g. "0 of N
+    real instances checked triggered it") and severity is capped at
+    "low" until reach is confirmed on a real instance. Source: the
+    EdgeBench Verified case study's own confirmation rule.
+  - *Added 2026-12-27 (regrade before trusting a number)*: whenever a
+    candidate finding touches a grader or scoring function with any
+    plausible nondeterminism, regrade the same input more than once
+    before reporting a number — a flaky grader can manufacture or mask a
+    "bug" that isn't actually there. Source: EdgeBench Verified.
 - **Severity rubric**: how "low/medium/high" gets argued from scope. Add
   calibration examples here as real cases accumulate.
 
@@ -186,5 +212,22 @@ posts); PR #22 (BBH) and #19 (tau2) are `grader-strictness`, #23
 was gated by an open audit PR for 12+ consecutive hourly no-ops on
 2026-12-02/03 (#19 open ~32h) and has been gated by #23 since 2026-12-04,
 so review bandwidth, not the pipeline, is still the bottleneck.
+
+2026-12-27 — Direct edit (not via Meta's usual PR flow — made live, at the
+repo owner's explicit instruction in-session, so no PR was opened for this
+one) — Added confirmed-vs.-real-but-unconfirmed QA bullet, a
+regrade-before-trusting-a-number QA bullet, a Picker nudge toward three
+new taxonomy categories, and the three categories themselves
+(`hidden-ceiling`, `aggregate-fragility`, `budget-mismatch` in
+`src/lib/taxonomy.ts`) — Evidence: the repo owner surfaced an external
+case-study doc on EdgeBench Verified (itself a benchmark-grader audit)
+documenting these as real, recurring defect patterns — undocumented turn
+caps, one timeout/crash poisoning an averaged total, and time budgets
+sized for a different task shape than what's shipped — none of which the
+existing taxonomy or QA bar covered. Also note for the next Meta run:
+both PR #24 and PR #25 were merged by the repo owner today (2026-12-27)
+after sitting open since 2026-12-06 and 2026-12-10 respectively — this is
+the review event the daily routine's cadence note was waiting for to
+speed back up from 6h to 3h.
 
 (Earlier: this file is new as of 2026-11-17.)

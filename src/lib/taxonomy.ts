@@ -50,6 +50,27 @@ export const taxonomy: TaxonomyCategory[] = [
     description:
       "Missing packages, broken tool implementations, or flawed diffing/comparison logic in the harness fail the model for reasons that have nothing to do with whether it could do the task. Reported gains from fixing the harness alone, with zero model changes, are the tell.",
   },
+  {
+    id: "hidden-ceiling",
+    name: "Hidden Ceiling / Undisclosed Limit",
+    oneLiner: "An undocumented cap truncates every run before the model's real ceiling shows.",
+    description:
+      "A step count, turn limit, context window, or other resource cap that isn't stated in the paper or docs silently cuts off every episode at the same point, so every model's measured performance reflects the hidden cap rather than its actual ability to finish the task.",
+  },
+  {
+    id: "aggregate-fragility",
+    name: "Aggregate Fragility (Single Failure Poisons the Total)",
+    oneLiner: "One crash, timeout, or outlier corrupts the whole reported number.",
+    description:
+      "A single run that times out, errors, or returns inf/nan propagates straight into the aggregate statistic (a mean, a sum, a pass rate) instead of being excluded, capped, or flagged, so one bad instance can swing the entire headline metric. Includes a crash silently scored as a genuine wrong answer rather than an exclusion.",
+  },
+  {
+    id: "budget-mismatch",
+    name: "Budget / Timeout Mismatch",
+    oneLiner: "The time or resource budget doesn't scale with what the task actually requires.",
+    description:
+      "A fixed wall-clock or resource limit was sized for a different task shape than what's actually shipped, so most instances run out of budget before they can be fairly attempted — the measured failure rate reflects the budget, not the model.",
+  },
 ];
 
 export function getCategory(id: string): TaxonomyCategory | undefined {
