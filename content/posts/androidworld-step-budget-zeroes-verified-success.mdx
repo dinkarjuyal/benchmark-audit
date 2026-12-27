@@ -1,0 +1,91 @@
+---
+title: "AndroidWorld: a genuinely completed task can be scored a flat zero if the step budget runs out first"
+slug: "androidworld-step-budget-zeroes-verified-success"
+date: "2026-12-27"
+benchmark: "AndroidWorld"
+benchmarkOwner: "Google Research"
+taxonomyTags: ["harness-bugs"]
+severity: "low"
+summary: "AndroidWorld's own harness checks the real environment state to compute ground-truth success, then throws that result away and records a flat 0 if the agent's step budget expired before it emitted a separate, dedicated 'done' action — even when the task was already genuinely complete. We confirmed the code path by calling the real, unmodified scoring function; we could not confirm it fires on a real agent trajectory, so this ships as low severity and real-but-unconfirmed."
+evidence:
+  - "https://github.com/google-research/android_world/blob/55ddaf5edc6f6c25673aed343907d5b9dca66f84/android_world/suite_utils.py"
+  - "https://github.com/google-research/android_world/blob/55ddaf5edc6f6c25673aed343907d5b9dca66f84/android_world/episode_runner.py"
+  - "https://github.com/google-research/android_world/blob/55ddaf5edc6f6c25673aed343907d5b9dca66f84/android_world/task_evals/single/markor.py"
+  - "https://github.com/google-research/android_world/blob/55ddaf5edc6f6c25673aed343907d5b9dca66f84/android_world/agents/m3a.py"
+  - "https://github.com/google-research/android_world/blob/55ddaf5edc6f6c25673aed343907d5b9dca66f84/run.py"
+outreachStatus: "not_contacted"
+outreachLog: []
+draft: true
+---
+
+## What's being claimed
+
+[AndroidWorld](https://github.com/google-research/android_world) (Google Research, [arXiv:2405.14573](https://arxiv.org/pdf/2405.14573)) is a 116-task benchmark for autonomous Android agents, advertised with "durable reward signals for reliable evaluation." Each task ships a real, direct environment-state checker (`is_successful(env)`) — e.g. for a delete-all-notes task, checking whether the notes folder is actually empty. The premise is that this checker is what decides pass/fail.
+
+## What we found
+
+It isn't, always. We read `run.py` and the only module it calls into, `suite_utils.py`, at the pinned commit `55ddaf5` (the repo's default branch as of this run) and found that the real ground-truth check is computed and then conditionally discarded:
+
+```python
+# android_world/suite_utils.py, inside _run_task()
+task_successful = task.is_successful(env)          # line 248: real env check
+...
+agent_successful = task_successful if interaction_results.done else 0.0   # line 261
+```
+
+`interaction_results.done` comes from `episode_runner.run_episode`, which can only be `True` two ways: the episode's `termination_fn` fires, or the agent itself emits a `done`-flagged action. If neither happens before the step budget (`max_n_steps`) runs out, the loop falls through to its final `return`, and the `done` value used there is necessarily `False` — there is no third path. So **any run that simply runs out of steps is recorded as a flat failure, regardless of what `is_successful(env)` would have said.**
+
+Two things make this more than a hypothetical:
+
+**The step budget is tight by the benchmark's own admission, for at least one task.** `_allocate_step_budget(task_complexity)` returns `int(10 * task_complexity)`. `MarkorDeleteAllNotes` (`task_evals/single/markor.py`) sets `complexity = 1.4` → a 14-step budget, and its own code comment says: *"the agent may complete this task by deleting the files one-by-one which envolves many steps (more than 10), but there is also an optimal approach by first long pressing one file, then tapping to select all others and deleting them all together."* The number of notes to delete is itself random and nested two levels deep — `initialize_task` calls `generate_noise_files(..., random.randint(2, 6))`, and inside that function the actual count drawn is `random.randint(1, n)` — so the real per-instance difficulty (1 to 6 notes) varies while the 14-step budget does not.
+
+**Completion costs an extra, separate step.** AndroidWorld's own reference agent, M3A (`agents/m3a.py`), can only signal success via a dedicated action, `{"action_type": "status", "goal_status": "complete"}` — every other action in its schema explicitly returns `done=False`. So the real UI work plus navigation plus this one mandatory bookkeeping step all have to fit inside the budget; an agent that finishes the actual task on the last available step, intending to say "done" next, gets scored identically to one that never came close.
+
+**Reproduction** (not a description — the real, unmodified function, called directly):
+
+```
+$ PYTHONPATH=. python3 -c "
+from android_world import suite_utils, episode_runner
+from android_world.task_evals import task_eval
+
+class _StubTask(task_eval.TaskEval):
+    complexity = 1.0
+    schema = {}
+    template = 'stub'
+    def is_successful(self, env): return 1.0   # stands in for a real, already-verified env check
+    def initialize_task(self, env): pass
+    def tear_down(self, env): pass
+    @classmethod
+    def generate_random_params(cls): return {}
+
+# episode_runner.run_episode's own return shape when max_n_steps is exhausted
+# without the agent ever setting done=True:
+stub_result = episode_runner.EpisodeResult(done=False, step_data={})
+"
+```
+
+Calling the real `suite_utils._run_task` with a stubbed task whose `is_successful` returns `1.0` (true) and an `EpisodeResult` shaped exactly like the one `run_episode` returns on budget exhaustion gives:
+
+```
+task.is_successful(env)      = 1.0   (ground truth: task WAS completed)
+episode_result.done           = False (budget ran out before agent said 'done')
+recorded agent_successful     = 0.0
+```
+
+A genuinely completed task, recorded as a flat failure, for a reason that has nothing to do with whether the agent could do the task.
+
+**What this is not.** This is `_run_task`, the only scoring path reached by `run.py` (the repo's sole documented entrypoint) — there's no flag that routes around it, and `demo_mode` only toggles a success-overlay display, not the scoring line. We checked the issue tracker (several keyword angles, open and closed) and found nothing reporting this specific mechanism. Issue #133 is a closed, undiscussed PR stub about letting an *agent* behave differently near its last step — an agent-side mitigation idea, not a report that the harness discards a verified success. Issues #289 and #361 are unrelated (missing task assets; a cosmetic `mean_success_rate` display artifact at `num_complete_trials=1`). One GitHub issue, #401, claims a 90.52% leaderboard submission with linked trajectory files that could have let us check this against a real run — but the linked repository doesn't exist (confirmed via direct fetch and the GitHub API, both 404), and the issue has no engagement; we're treating it as not credible, not as either supporting or refuting evidence.
+
+That absence of a real trajectory is the real limit on this finding: we confirmed the *code path* with a direct call to the real function, which is a real reproduction, not an assertion — but we could not get a real agent run where a step-budget timeout coincided with an already-true `is_successful(env)`. So this is **real but unconfirmed**: the mechanism is demonstrated against live code, not against a real instance where it actually fired.
+
+## Why it matters
+
+Severity is **low**, capped there specifically because this is unconfirmed on a real trajectory, not because the mechanism is in doubt. If it does fire in practice, the distortion has a specific, non-obvious direction: it penalizes agents that are thorough but slow more than agents that are fast but careless, since the agents most likely to run out of budget *after* reaching the goal state are the ones taking a longer, valid path (like `MarkorDeleteAllNotes`'s one-by-one strategy) rather than the intended shortcut. We are not claiming a measured impact on any published leaderboard number — nobody has published the per-task "ran out of steps but the goal state was already true" rate, and we don't have access to real trajectories to compute it ourselves.
+
+## Response from Google Research
+
+No response yet — outreach has not been sent. This post is a draft pending that step; see `outreachStatus` in the frontmatter.
+
+## What would fix it
+
+Compute `agent_successful` from `task.is_successful(env)` regardless of how the episode ended, and track `interaction_results.done` as a separate diagnostic field (did the agent know it was done) rather than a gate on whether success counts at all. That one change makes "ran out of steps" and "failed the task" stop being the same recorded outcome.
