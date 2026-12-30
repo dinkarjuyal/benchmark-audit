@@ -69,6 +69,12 @@ Severity is "low," not "medium" or "high": the scope is a single task, and the f
 
 No response as of 2026-11-18; outreach has not yet been attempted.
 
+## Update (2026-12-30): this task is not in the currently-shipped ALE
+
+On 2026-12-29, ALE shipped [v1.5](https://github.com/rdi-berkeley/agents-last-exam/commit/db160ba42e4682ef687a47c4b5e1c29df519bda8) as a single commit. v1.1, including the exact commit this post cites (`2e91edd`), was archived byte-for-byte under [`archive/v1.1/`](https://github.com/rdi-berkeley/agents-last-exam/tree/db160ba42e4682ef687a47c4b5e1c29df519bda8/archive/v1.1) (we diffed `scripts/score_outputs.py`, `main.py`, and `v1.1_modified.txt` against their pre-archive versions and got byte-identical content, so this is a move, not a fix). v1.5 runs on a new framework (Orbit) with a largely new, flat task set — 94 of its 113 tasks are new, and the other 19 are v1.1 tasks "rebuilt with revised environments and graders" per the v1.5 README.
+
+`legal/legal_dr_fees_01` is not one of those 19. We checked [v1.5's task list](https://github.com/rdi-berkeley/agents-last-exam/blob/db160ba42e4682ef687a47c4b5e1c29df519bda8/docs/tasks.md): the entire "Legal" cluster now has exactly one task, an unrelated AI-governance document classification task, with no BAC arbitration fee task anywhere in the 113-task list. The finding below remains an accurate description of what shipped in ALE v1.1 at the pinned commit, and the evidence links still resolve. It no longer describes a task that exists in the current, maintained version of the benchmark — so it should not be read as a live defect in ALE v1.5.
+
 ## What would fix it
 
 Apply the same pass that already fixed 57 other tasks in v1.1 to this one: move `ANSWER_KEY` out of `scripts/score_outputs.py` (which ships in the public repo) and into the private `reference_dir` that `main.py`'s `answer_key_file` property already points at, leaving only the comparison logic (tolerance, field aliases, scoring arithmetic) in the public file. A single grep across the task tree for hardcoded per-case numeric constants in public `scripts/*.py` files, the same check implied by the v1.1 review's own fix descriptions, would catch this and the two other candidates with hardcoded expected-value constants we noticed but didn't reproduce in this pass (`visual_media/video_storyboard_001/scripts/evaluate_storyboard.py`, `life_sciences/tms_marrow_cell_type_annotation_instance_1/eval.py`) before the next release.
